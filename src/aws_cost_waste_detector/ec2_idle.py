@@ -19,7 +19,6 @@ from aws_cost_waste_detector.ec2_pricing import (
 )
 from aws_cost_waste_detector.models import Finding
 
-
 MEBIBYTE = 1024 * 1024
 
 
@@ -229,6 +228,7 @@ def is_idle_ec2(
     )
 
 
+
 def scan_idle_ec2(
     ec2_client: Any,
     cloudwatch_client: Any,
@@ -239,8 +239,11 @@ def scan_idle_ec2(
     price_provider: Ec2OnDemandPriceProvider | None = None,
     lookback_days: int = 7,
     thresholds: Ec2IdleThresholds | None = None,
+    instances: Iterable[dict[str, Any]] | None = None,
+    utilization_cache: dict[str, Ec2Utilization] | None = None,
     now: datetime | None = None,
 ) -> Iterable[Finding]:
+
     """
     Scan running EC2 instances for sustained low utilization.
 
@@ -273,9 +276,16 @@ def scan_idle_ec2(
         days=lookback_days
     )
 
-    for instance in list_running_instances(
-        ec2_client
-    ):
+    # Reuse an existing instance inventory when one is provided.
+    # Otherwise, discover running instances as before.
+    #
+    # This lets multiple EC2 detection rules share one
+    # DescribeInstances operation during a detector execution.
+    if instances is None:
+        instances = list_running_instances(ec2_client)
+
+    for instance in instances:
+
         instance_id = instance[
             "instance_id"
         ]
@@ -305,12 +315,29 @@ def scan_idle_ec2(
         ):
             continue
 
-        utilization = get_ec2_utilization(
-            cloudwatch_client,
-            instance_id=instance_id,
-            start_time=start_time,
-            end_time=now,
-        )
+        # Reuse metrics already retrieved during this scan.
+        # Avoid making duplicate CloudWatch GetMetricData calls.
+        if (
+            utilization_cache is not None
+            and instance_id in utilization_cache
+        ):
+            utilization = utilization_cache[instance_id]
+
+        else:
+            # No cached metrics exist, so retrieve them from AWS.
+            utilization = get_ec2_utilization(
+                cloudwatch_client,
+                instance_id=instance_id,
+                start_time=start_time,
+                end_time=now,
+            )
+
+            # Save the result for another EC2 detection rule.
+            # Check against None explicitly because an empty
+            # dictionary is still a valid cache.
+            if utilization_cache is not None:
+                utilization_cache[instance_id] = utilization
+
 
         if not is_idle_ec2(
             utilization,

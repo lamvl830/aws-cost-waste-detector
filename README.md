@@ -4,13 +4,16 @@ A self-hosted AWS FinOps tool that automatically identifies potentially wasteful
 
 The detector runs entirely inside your AWS account using AWS Lambda and Terraform.
 
-## Current Features
+> **Release status:** v0.4.0 is **in development and not yet deployed**. The documentation below describes the v0.4.0 development branch, including right-sizing functionality under pre-deployment review. v0.3.0 is the last released version.
+
+## Features (v0.4.0 development)
 
 AWS Cost Waste Detector currently detects:
 
 - Unattached Amazon EBS volumes
 - Unused Elastic IP addresses
 - Idle On-Demand EC2 instances
+- Potentially oversized On-Demand EC2 instances (`EC2_OVERSIZED`), with advisory right-sizing suggestions
 
 It also provides:
 
@@ -24,7 +27,9 @@ It also provides:
 - Temporary presigned report URLs
 - EventBridge scheduled scans
 - Multi-region AWS resource scanning
-- CloudWatch utilization analysis for EC2 idle detection
+- Shared CloudWatch utilization analysis for idle and right-sizing EC2 scans
+- EC2 instance-family capacity comparisons and Availability Zone offering checks for right-sizing candidates
+- Conservative finding reconciliation when right-sizing evaluations are incomplete
 - CloudWatch logging
 - Lambda error and throttling alarms
 - Terraform-based deployment
@@ -43,9 +48,16 @@ EventBridge Scheduler
         |
         +----> Discover running EC2 instances
         |          |
-        |          +----> Read CloudWatch utilization metrics
+        |          +----> Read and reuse CloudWatch utilization metrics
+        |          |
+        |          +----> Check idle EC2 conditions
+        |          |
+        |          +----> Check potential EC2 right-sizing
+        |                     |
+        |                     +----> Compare instance-family specifications
+        |                     +----> Verify candidate AZ offering
         |
-        +----> AWS Pricing API
+        +----> AWS Pricing API (current and candidate costs)
         |
         v
     Build Findings
@@ -84,6 +96,7 @@ Current examples include:
 - EBS volumes left unattached after EC2 instances are terminated
 - Elastic IP addresses that remain allocated but unused
 - Running On-Demand EC2 instances with sustained low CPU and network activity
+- Overprovisioned On-Demand EC2 instances that may have less expensive, smaller alternatives
 - Resources that continue generating avoidable costs over time
 
 This project is not intended to replace AWS Cost Optimization Hub, Trusted Advisor, Compute Optimizer, or Cost Explorer. It provides a focused, self-hosted workflow for turning specific resource conditions into persistent findings and actionable alerts.
@@ -107,6 +120,35 @@ The detector fails safe when telemetry is incomplete. Missing required metrics o
 
 The current idle rule does not use memory utilization because standard EC2 CloudWatch metrics do not include memory without an additional CloudWatch Agent. Idle EC2 findings are recommendations only; the detector does not stop or terminate instances automatically.
 
+## EC2 Right-Sizing Detection (v0.4.0 — in development)
+
+The `EC2_OVERSIZED` rule identifies **potential** On-Demand EC2 right-sizing opportunities. It reviews instances with relatively low (but not fully idle) utilization and evaluates a smaller instance type from the **same instance family**. Recommendations are advisory; the detector never resizes an instance automatically.
+
+### Default eligibility checks
+
+An instance must:
+
+- Be running On-Demand (not Spot) and not use Dedicated Host tenancy.
+- Have existed for the entire observation period (7 days by default, shared with the idle EC2 lookback setting).
+- Have average CPU utilization **at or below 15%** and maximum CPU utilization **at or below 40%**.
+- Have total inbound and outbound network traffic **at or below 1,024 MiB each** over the lookback period.
+- Have at least **80%** CloudWatch metric coverage, with all required utilization values present and valid.
+- **Not** already qualify for `EC2_IDLE`, avoiding overlapping idle and right-sizing opportunities.
+
+### Candidate selection and validation
+
+The detector retrieves EC2 instance-type specifications, compares vCPU and memory capacity, requires compatible CPU architecture, and selects a smaller candidate in the same instance family. It verifies that AWS offers the candidate in the instance's Availability Zone and checks that valid On-Demand pricing indicates **positive estimated compute savings**.
+
+If a required price, metric, current instance specification, or Availability Zone is missing or invalid, the affected evaluation is inconclusive. An incomplete regional right-sizing scan does **not** reconcile away existing `EC2_OVERSIZED` findings in DynamoDB. AWS API errors abort the scan rather than being treated as a clean, empty result.
+
+The initial implementation selects a single closest smaller candidate; if that candidate is not offered in the current Availability Zone, it does not automatically try every other size.
+
+### Manual review required
+
+Default EC2 CloudWatch metrics do **not** provide guest memory utilization. CPU and network metrics alone cannot prove a smaller instance will be safe. Review memory usage, EBS and network throughput, peak/burst requirements, CPU architecture compatibility, application behavior, and the deployment strategy before acting. An Availability Zone offering does not guarantee on-demand launch capacity.
+
+The right-sizing thresholds currently use **Python code defaults**; the lookback window reuses the EC2 idle lookback configuration. Dedicated Terraform environment settings for right-sizing thresholds have not been added.
+
 ## Finding Lifecycle
 
 Findings progress through a simple lifecycle:
@@ -123,7 +165,7 @@ OPEN
 RESOLVED
 ```
 
-A resolved finding that appears again begins a new observation window.
+A resolved finding that appears again begins a new observation window. Right-sizing findings are only eligible for automatic resolution after a conclusive regional `EC2_OVERSIZED` scan; incomplete evaluations preserve previously active findings.
 
 The default grace period is 7 days and can be configured through Terraform.
 
@@ -170,7 +212,13 @@ When an instance qualifies as idle, estimated monthly savings are based on:
 hourly On-Demand price × 730 hours
 ```
 
-The estimate represents the approximate compute cost that could be avoided if the instance were no longer required. Attached storage, data transfer, and other related AWS charges are not included in the EC2 compute estimate.
+For an `EC2_OVERSIZED` recommendation, the scanner compares the current and smaller instance's hourly On-Demand prices:
+
+```text
+(current hourly price − candidate hourly price) × 730 hours
+```
+
+A right-sizing finding requires a valid **positive** estimated savings amount. Both estimates are compute-only approximations assuming 730 hours of usage per month; they do not account for attached storage, data transfer, workload changes, Savings Plans, Reserved Instance benefits, or other billing adjustments. Actual savings and workload suitability require review.
 
 Savings values are estimates. Actual AWS billing may vary.
 
@@ -192,7 +240,8 @@ Every scan generates a self-contained HTML report containing:
 - Resource IDs
 - Finding age
 - Recommendations
-- AWS Console links
+- For `EC2_OVERSIZED`, the current instance type, suggested smaller type, and an explicit workload-review warning
+- AWS Console links (including right-sizing findings)
 
 Reports are stored in a private S3 bucket.
 
@@ -235,7 +284,7 @@ The detector does **not** require customer AWS access keys to be sent to an exte
 
 The Lambda execution role can:
 
-- Describe supported AWS resources
+- Describe supported AWS resources, including instance types and instance-type offerings (`ec2:DescribeInstanceTypes` and `ec2:DescribeInstanceTypeOfferings`)
 - Read EC2 utilization metrics from CloudWatch
 - Read AWS pricing
 - Read and write its own DynamoDB findings
@@ -243,7 +292,7 @@ The Lambda execution role can:
 - Read and write reports in its own S3 bucket
 - Write its own CloudWatch logs
 
-The detector does **not** receive permissions to automatically delete EBS volumes, release Elastic IP addresses, or stop/terminate EC2 instances.
+The detector does **not** receive permissions to automatically delete EBS volumes, release Elastic IP addresses, stop/terminate EC2 instances, or change EC2 instance types. Right-sizing findings are review-only.
 
 See the full [Security Model](docs/SECURITY.md).
 
@@ -254,7 +303,7 @@ The main AWS services used are:
 ```text
 Amazon EventBridge Scheduler
 AWS Lambda
-Amazon EC2 APIs
+Amazon EC2 APIs (including instance-type specifications and offerings)
 Amazon CloudWatch
 AWS Pricing API
 Amazon DynamoDB
@@ -356,6 +405,8 @@ dynamodb_deletion_protection_enabled = false
 ```
 
 `terraform.tfvars` is intentionally ignored by Git so deployment-specific values such as email addresses are not committed to the repository.
+
+`EC2_OVERSIZED` currently uses the same `ec2_idle_lookback_days` observation window and its own right-sizing threshold defaults in Python; no additional `ec2_oversized_*` Terraform variables are available yet.
 
 ### 4. Initialize Terraform
 
@@ -507,7 +558,7 @@ The top-level `region` identifies the detector's deployment region. `scan_region
 The detector will:
 
 1. Scan supported AWS resources in each configured scan region.
-2. Read CloudWatch utilization metrics for eligible EC2 instances.
+2. Read and reuse CloudWatch utilization metrics for EC2 idle and right-sizing checks.
 3. Estimate potential savings.
 4. Store or update findings in DynamoDB.
 5. Reconcile findings that disappeared since the previous scan.
@@ -584,7 +635,7 @@ See:
 infrastructure/terraform.tfvars.example
 ```
 
-for all supported configuration values.
+for all supported configuration values. Right-sizing CPU, network, and coverage thresholds are currently code defaults, not `terraform.tfvars` options.
 
 ## Automatic Scans
 
@@ -619,7 +670,8 @@ In this configuration:
 
 - Lambda, DynamoDB, S3, SNS, and EventBridge remain in `us-east-1`
 - EBS volumes, Elastic IP addresses, and eligible EC2 instances are scanned in all three regions
-- CloudWatch utilization metrics are read from the region where each EC2 instance runs
+- CloudWatch utilization metrics are read from the region where each EC2 instance runs and reused by both EC2 rules
+- Right-sizing candidates are checked against instance-type offerings in the corresponding Availability Zone
 - Finding lifecycle data is stored centrally in DynamoDB
 - Findings from all regions are combined into one HTML report
 - HIGH and CRITICAL finding notifications identify the originating region
@@ -673,6 +725,8 @@ pytest
 
 The project also runs its test suite automatically using GitHub Actions for pull requests and changes to `main`.
 
+The v0.4.0 development branch passed **236 local automated tests** at the latest pre-deployment checkpoint. The test count may change as development continues.
+
 ## Project Structure
 
 ```text
@@ -697,9 +751,15 @@ Waste detectors:
 - Unattached EBS volumes
 - Unused Elastic IP addresses
 - Idle On-Demand EC2 instances
+- Potentially oversized On-Demand EC2 instances (`EC2_OVERSIZED`, v0.4.0 development)
 ```
 
 The detector's infrastructure remains centralized in one deployment region while supported AWS resources can be evaluated across all configured scan regions.
+
+## Version History
+
+- **v0.4.0 — In development:** Advisory `EC2_OVERSIZED` rule with shared CloudWatch metrics, same-family candidate selection, AZ offering checks, price-difference estimates, conservative DynamoDB reconciliation, and HTML report details. Deployment and final safety review are pending.
+- **v0.3.0 — Released:** Idle EC2 detection, multi-region scans, AWS pricing-based estimates, private HTML reporting, and persistent finding history.
 
 ## Roadmap
 
@@ -707,7 +767,7 @@ Potential future additions include:
 
 - AWS Organizations / multi-account support
 - Additional waste detectors
-- Oversized EC2 instance detection
+- Expanded EC2 right-sizing compatibility checks and optional memory telemetry
 - RDS optimization
 - Snapshot cleanup opportunities
 - NAT Gateway analysis
@@ -756,6 +816,6 @@ AWS Cost Waste Detector provides cost optimization recommendations and estimated
 
 Actual AWS billing may differ from the estimates shown by the detector.
 
-The detector does not automatically modify or delete customer resources.
+The detector does not automatically modify or delete customer resources. EC2 right-sizing recommendations are advisory and require workload-specific validation before any changes.
 
 Always review a finding before taking remediation action.
