@@ -4,9 +4,9 @@ A self-hosted AWS FinOps tool that automatically identifies potentially wasteful
 
 The detector runs entirely inside your AWS account using AWS Lambda and Terraform.
 
-> **Release status:** v0.4.0 has been deployed to the AWS development environment and passed its initial multi-region smoke test. v0.3.0 remains the latest tagged release. The v0.4.0 GitHub release is pending.
+> **Release status:** v0.4.0 is merged into `main` and deployed to the AWS development environment. It passed 236 automated tests and an initial multi-region AWS smoke test. Official release tagging is the final step.
 
-## Features (v0.4.0 development)
+## Current Features
 
 AWS Cost Waste Detector currently detects:
 
@@ -120,7 +120,7 @@ The detector fails safe when telemetry is incomplete. Missing required metrics o
 
 The current idle rule does not use memory utilization because standard EC2 CloudWatch metrics do not include memory without an additional CloudWatch Agent. Idle EC2 findings are recommendations only; the detector does not stop or terminate instances automatically.
 
-## EC2 Right-Sizing Detection (v0.4.0 — in development)
+## EC2 Right-Sizing Detection
 
 The `EC2_OVERSIZED` rule identifies **potential** On-Demand EC2 right-sizing opportunities. It reviews instances with relatively low (but not fully idle) utilization and evaluates a smaller instance type from the **same instance family**. Recommendations are advisory; the detector never resizes an instance automatically.
 
@@ -758,7 +758,7 @@ The detector's infrastructure remains centralized in one deployment region while
 
 ## Version History
 
-- **v0.4.0 — Deployed to development:** Added advisory EC2 right-sizing detection, shared CloudWatch metrics, same-family candidate selection, Availability Zone validation, pricing comparisons, conservative DynamoDB reconciliation, and HTML reporting. Passed 236 automated tests and initial AWS smoke testing. GitHub release pending.
+- **v0.4.0 — Released:** Added advisory EC2 right-sizing detection, shared CloudWatch utilization, same-family candidate selection, Availability Zone validation, pricing comparisons, conservative DynamoDB reconciliation, and HTML reporting. Validated with 236 automated tests and an AWS multi-region smoke test.
 - **v0.3.0 — Released:** Idle EC2 detection, multi-region scans, AWS pricing-based estimates, private HTML reporting, and persistent finding history.
 
 ## Roadmap
