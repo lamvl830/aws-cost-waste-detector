@@ -4,7 +4,7 @@ A self-hosted AWS FinOps tool that automatically identifies potentially wasteful
 
 The detector runs entirely inside your AWS account using AWS Lambda and Terraform.
 
-> **Release status:** v0.4.0 is **in development and not yet deployed**. The documentation below describes the v0.4.0 development branch, including right-sizing functionality under pre-deployment review. v0.3.0 is the last released version.
+> **Release status:** v0.4.0 has been deployed to the AWS development environment and passed its initial multi-region smoke test. v0.3.0 remains the latest tagged release. The v0.4.0 GitHub release is pending.
 
 ## Features (v0.4.0 development)
 
@@ -758,7 +758,7 @@ The detector's infrastructure remains centralized in one deployment region while
 
 ## Version History
 
-- **v0.4.0 — In development:** Advisory `EC2_OVERSIZED` rule with shared CloudWatch metrics, same-family candidate selection, AZ offering checks, price-difference estimates, conservative DynamoDB reconciliation, and HTML report details. Deployment and final safety review are pending.
+- **v0.4.0 — Deployed to development:** Added advisory EC2 right-sizing detection, shared CloudWatch metrics, same-family candidate selection, Availability Zone validation, pricing comparisons, conservative DynamoDB reconciliation, and HTML reporting. Passed 236 automated tests and initial AWS smoke testing. GitHub release pending.
 - **v0.3.0 — Released:** Idle EC2 detection, multi-region scans, AWS pricing-based estimates, private HTML reporting, and persistent finding history.
 
 ## Roadmap
