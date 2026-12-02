@@ -52,7 +52,9 @@ resource "aws_iam_role_policy" "cost_waste_detector_lambda" {
         Action = [
           "ec2:DescribeVolumes",
           "ec2:DescribeAddresses",
-          "ec2:DescribeInstances"
+          "ec2:DescribeInstances",
+          "ec2:DescribeInstanceTypes",
+          "ec2:DescribeInstanceTypeOfferings"
         ]
 
         Resource = "*"

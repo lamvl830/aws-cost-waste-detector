@@ -1,5 +1,6 @@
 import aws_cost_waste_detector.detector as detector_module
 
+import pytest
 
 class FakeStsClient:
     def get_caller_identity(self):
@@ -100,13 +101,36 @@ class FakeFinding:
         }
 
 
+@pytest.mark.parametrize(
+    "oversized_scan_complete",
+    [True, False],
+)
 def test_run_detector_includes_idle_ec2_scan(
     monkeypatch,
+    oversized_scan_complete,
 ):
     session = FakeSession()
     finding = FakeFinding()
 
     captured = {}
+
+    # Both EC2 rules should reuse the same instance inventory.
+    inventory = [{"instance_id": "i-idle"}]
+    inventory_calls = []
+
+    # Simulates utilization already retrieved by the idle scanner.
+    cached_metrics = object()
+
+    def fake_list_running_instances(ec2_client):
+        inventory_calls.append(ec2_client)
+        return inventory
+
+    monkeypatch.setattr(
+        detector_module,
+        "list_running_instances",
+        fake_list_running_instances,
+        raising=False,
+    )
 
     # Keep the test focused on detector orchestration rather than the
     # behavior of the individual EBS/EIP scanners.
@@ -132,6 +156,9 @@ def test_run_detector_includes_idle_ec2_scan(
         price_provider,
         lookback_days,
         thresholds,
+        instances,
+        utilization_cache,
+        now,
     ):
         captured["ec2_client"] = (
             ec2_client
@@ -147,6 +174,13 @@ def test_run_detector_includes_idle_ec2_scan(
         )
         captured["lookback_days"] = lookback_days
         captured["thresholds"] = thresholds
+        # Verify the idle scanner receives shared resources.
+        captured["idle_instances"] = instances
+        captured["idle_cache"] = utilization_cache
+        captured["idle_now"] = now
+
+        # Simulate the idle scanner caching CloudWatch metrics.
+        utilization_cache["i-idle"] = cached_metrics
 
         return iter(
             [finding]
@@ -157,6 +191,44 @@ def test_run_detector_includes_idle_ec2_scan(
         "scan_idle_ec2",
         fake_scan_idle_ec2,
     )
+
+
+    def fake_scan_oversized_ec2(
+        ec2_client,
+        cloudwatch_client,
+        *,
+        instances,
+        utilization_cache,
+        now,
+        lookback_days,
+        idle_thresholds,
+        **kwargs,
+    ):
+        """Verify the oversized rule receives shared scan data."""
+
+        captured["oversized_instances"] = instances
+        captured["oversized_cache"] = utilization_cache
+        captured["oversized_now"] = now
+        captured["oversized_lookback_days"] = lookback_days
+        captured["oversized_idle_thresholds"] = idle_thresholds
+
+        # The idle scanner already populated this cache.
+        # The oversized scanner should see the same metric object.
+        assert utilization_cache["i-idle"] is cached_metrics
+
+        # Simulate incomplete AWS pricing or utilization data.
+        # An incomplete scan must not reconcile old findings.
+        if not oversized_scan_complete:
+            kwargs["scan_status"]["complete"] = False
+
+        return iter([])
+    monkeypatch.setattr(
+        detector_module,
+        "scan_oversized_ec2",
+        fake_scan_oversized_ec2,
+        raising=False,
+    )
+
 
     monkeypatch.setattr(
         detector_module,
@@ -352,3 +424,38 @@ def test_run_detector_includes_idle_ec2_scan(
         "service_name": "dynamodb",
         "region_name": "us-east-1",
     } in session.resource_calls
+
+
+    # EC2 inventory should only be discovered once.
+    assert len(inventory_calls) == 1
+
+    # Both scanners must receive the exact same inventory.
+    assert captured["idle_instances"] is inventory
+    assert captured["oversized_instances"] is inventory
+
+    # Both scanners must share the same utilization cache.
+    assert (
+        captured["idle_cache"]
+        is captured["oversized_cache"]
+    )
+
+    # They must use the same observation window.
+    assert (
+        captured["idle_now"]
+        is captured["oversized_now"]
+    )
+
+    assert (
+        captured["oversized_lookback_days"]
+        == captured["lookback_days"]
+    )
+
+    assert (
+        captured["oversized_idle_thresholds"]
+        is captured["thresholds"]
+    )
+
+    # The new rule must participate in finding reconciliation.
+    assert (
+        "EC2_OVERSIZED" in captured["reconciled_rule_ids"]
+    ) is oversized_scan_complete

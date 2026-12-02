@@ -54,7 +54,7 @@ def _build_console_url(
             f"#Addresses:search={encoded_resource_id}"
         )
 
-    if rule_id == "EC2_IDLE":
+    if rule_id in ("EC2_IDLE", "EC2_OVERSIZED"):
         return (
             f"{base_url}"
             "#InstanceDetails:"
@@ -122,6 +122,36 @@ def _render_finding_row(
             )
         )
     )
+
+    # Include additional information for EC2 right-sizing findings.
+    if finding.get("rule_id") == "EC2_OVERSIZED":
+        metadata = finding.get("metadata") or {}
+
+        if not isinstance(metadata, dict):
+            metadata = {}
+
+        # Escape AWS metadata before including it in HTML.
+        current_type = escape(
+            str(metadata.get("instance_type") or "Unknown")
+        )
+
+        candidate_type = escape(
+            str(
+                metadata.get("candidate_instance_type")
+                or "Unknown"
+            )
+        )
+
+        recommendation = (
+            "<strong>EC2_OVERSIZED</strong>"
+            f"<div>Current instance: {current_type}</div>"
+            f"<div>Suggested instance: {candidate_type}</div>"
+            f"<div>{recommendation}</div>"
+            "<div><strong>Review required:</strong> "
+            "Verify memory utilization, networking, storage, "
+            "and workload compatibility before resizing.</div>"
+        )
+
 
     age_days = int(
         finding.get(
